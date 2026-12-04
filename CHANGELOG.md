@@ -1,5 +1,13 @@
 # Changelog
 
+## [1.0.6](https://github.com/PhyberApex/qwen3-tts-server/compare/v1.0.5...v1.0.6) (2026-12-04)
+
+
+### Bug Fixes
+
+* **deps:** update dependency fastapi to v0.165.1 ([#25](https://github.com/PhyberApex/qwen3-tts-server/issues/25)) ([de93975](https://github.com/PhyberApex/qwen3-tts-server/commit/de93975e75bf010d51d0b9e361edcb9002f02d72))
+* **deps:** update dependency uvicorn to v0.55.0 ([#23](https://github.com/PhyberApex/qwen3-tts-server/issues/23)) ([6e6c709](https://github.com/PhyberApex/qwen3-tts-server/commit/6e6c709e5b847549da21b548b9430266ddd4db9d))
+
 ## [1.0.5](https://github.com/PhyberApex/qwen3-tts-server/compare/v1.0.4...v1.0.5) (2026-11-19)
 
 
