@@ -1,5 +1,13 @@
 # Changelog
 
+## [1.0.8](https://github.com/PhyberApex/qwen3-tts-server/compare/v1.0.7...v1.0.8) (2026-12-12)
+
+
+### Bug Fixes
+
+* **deps:** update dependency fastapi to v0.167.0 ([#30](https://github.com/PhyberApex/qwen3-tts-server/issues/30)) ([d77a696](https://github.com/PhyberApex/qwen3-tts-server/commit/d77a696bcb46b8ef9aae89680059b539e1a6a387))
+* **deps:** update dependency fastapi to v0.168.0 ([#32](https://github.com/PhyberApex/qwen3-tts-server/issues/32)) ([6bf0cee](https://github.com/PhyberApex/qwen3-tts-server/commit/6bf0cee7f9b8124a9c85e076bef71ea31ad015c8))
+
 ## [1.0.7](https://github.com/PhyberApex/qwen3-tts-server/compare/v1.0.6...v1.0.7) (2026-12-09)
 
 
