@@ -12,8 +12,11 @@ import asyncio
 import base64
 import gc
 import io
+import json
 import logging
 import os
+import re
+import tempfile
 import threading
 import time
 from collections import OrderedDict
@@ -91,12 +94,88 @@ CUSTOM_VOICES = [
 
 DEFAULT_TASK = os.environ.get("DEFAULT_TASK_TYPE", "Base")
 MAX_CACHED_PROMPTS = int(os.environ.get("MAX_CACHED_PROMPTS", "16"))
+PROMPT_STORE_DIR = os.environ.get("PROMPT_STORE_DIR") or None
+
+_SAFE_PROMPT_NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,127}")
+
+
+def validate_prompt_name(name: str) -> None:
+    """Names become file names in the store: refuse anything that could escape it."""
+    if not _SAFE_PROMPT_NAME.fullmatch(name) or ".." in name:
+        raise ValueError(
+            f"Invalid prompt name for persistent storage: {name!r} "
+            "(use letters, digits, '.', '_' or '-', starting with a letter or digit)"
+        )
+
+
+class PromptStore:
+    """On-disk copy of what each POST /prompts carried (not the computed prompt).
+
+    Storing the request inputs keeps the files independent of torch and of the
+    model version; the prompt is rebuilt from them when the Base model is loaded.
+    """
+
+    def __init__(self, directory: str) -> None:
+        self.directory = directory
+        os.makedirs(directory, exist_ok=True)
+
+    def _path(self, name: str) -> str:
+        validate_prompt_name(name)
+        return os.path.join(self.directory, name + ".json")
+
+    def save(self, name: str, entry: dict) -> None:
+        path = self._path(name)
+        fd, tmp = tempfile.mkstemp(dir=self.directory, prefix=".tmp-", suffix=".part")
+        try:
+            with os.fdopen(fd, "w") as f:
+                json.dump(entry, f)
+                f.flush()
+                os.fsync(f.fileno())
+            os.replace(tmp, path)
+        except BaseException:
+            try:
+                os.unlink(tmp)
+            except OSError:
+                pass
+            raise
+
+    def delete(self, name: str) -> None:
+        try:
+            os.unlink(self._path(name))
+        except (OSError, ValueError):
+            pass
+
+    def touch(self, name: str) -> None:
+        try:
+            os.utime(self._path(name))
+        except (OSError, ValueError):
+            pass
+
+    def load_all(self) -> OrderedDict:
+        """Readable entries, oldest first. Unreadable ones are warned about and skipped."""
+        found = []
+        for fname in os.listdir(self.directory):
+            if not fname.endswith(".json") or fname.startswith("."):
+                continue
+            path = os.path.join(self.directory, fname)
+            try:
+                name = fname[: -len(".json")]
+                validate_prompt_name(name)
+                with open(path) as f:
+                    entry = json.load(f)
+                if not isinstance(entry.get("ref_audio"), str):
+                    raise ValueError("missing ref_audio")
+                found.append((os.path.getmtime(path), name, entry))
+            except Exception as e:
+                logger.warning("Skipping unreadable stored prompt %s: %s", path, e)
+        found.sort(key=lambda item: (item[0], item[1]))
+        return OrderedDict((name, entry) for _, name, entry in found)
 
 
 class TTSEngine:
     """Manages Qwen3-TTS model lifecycle, synthesis, and prompt caching."""
 
-    def __init__(self) -> None:
+    def __init__(self, prompt_store_dir: str | None = PROMPT_STORE_DIR) -> None:
         self.model = None
         self.current_task_type: str | None = None
         self._lock = threading.Lock()
@@ -104,6 +183,17 @@ class TTSEngine:
         self.requests_running = 0
         self.requests_waiting = 0
         self.prompts: OrderedDict = OrderedDict()
+        # Stored prompts not yet rebuilt; they need the Base model.
+        self._pending: OrderedDict = OrderedDict()
+        self._store: PromptStore | None = None
+        if prompt_store_dir:
+            self._store = PromptStore(prompt_store_dir)
+            self._pending = self._store.load_all()
+            while len(self._pending) > MAX_CACHED_PROMPTS:
+                evicted, _ = self._pending.popitem(last=False)
+                self._store.delete(evicted)
+                logger.info("Dropped stored prompt over the cap: %s", evicted)
+            logger.info("Found %d stored voice clone prompt(s)", len(self._pending))
         self.ready = False
 
     def load_model(self, task_type: str) -> None:
@@ -142,6 +232,23 @@ class TTSEngine:
 
         self.current_task_type = task_type
         logger.info("Model loaded in %.1fs: %s", time.monotonic() - start, task_type)
+        if task_type == "Base":
+            self._restore_pending()
+
+    def _restore_pending(self) -> None:
+        while self._pending:
+            name, entry = self._pending.popitem(last=False)
+            try:
+                kwargs: dict = {
+                    "ref_audio": self._decode_audio(base64.b64decode(entry["ref_audio"])),
+                    "x_vector_only_mode": bool(entry.get("x_vector_only_mode", False)),
+                }
+                if entry.get("ref_text"):
+                    kwargs["ref_text"] = entry["ref_text"]
+                self.prompts[name] = self.model.create_voice_clone_prompt(**kwargs)
+                logger.info("Restored voice clone prompt: %s", name)
+            except Exception as e:
+                logger.warning("Could not restore stored prompt %s: %s", name, e)
 
     def _ensure_model(self, task_type: str) -> None:
         if self.current_task_type != task_type:
@@ -220,6 +327,8 @@ class TTSEngine:
 
             if prompt_name and prompt_name in self.prompts:
                 self.prompts.move_to_end(prompt_name)
+                if self._store is not None:
+                    self._store.touch(prompt_name)
                 kwargs["voice_clone_prompt"] = self.prompts[prompt_name]
             elif ref_audio_bytes:
                 kwargs["ref_audio"] = self._decode_audio(ref_audio_bytes)
@@ -247,18 +356,33 @@ class TTSEngine:
         ref_text: str | None = None,
         x_vector_only_mode: bool = False,
     ) -> None:
+        if self._store is not None:
+            validate_prompt_name(name)
         with self._lock:
             self._ensure_model("Base")
+            self._restore_pending()
             kwargs: dict = {
                 "ref_audio": self._decode_audio(ref_audio_bytes),
                 "x_vector_only_mode": x_vector_only_mode,
             }
             if ref_text:
                 kwargs["ref_text"] = ref_text
-            self.prompts[name] = self.model.create_voice_clone_prompt(**kwargs)
+            prompt = self.model.create_voice_clone_prompt(**kwargs)
+            if self._store is not None:
+                self._store.save(
+                    name,
+                    {
+                        "ref_audio": base64.b64encode(ref_audio_bytes).decode("ascii"),
+                        "ref_text": ref_text,
+                        "x_vector_only_mode": x_vector_only_mode,
+                    },
+                )
+            self.prompts[name] = prompt
             self.prompts.move_to_end(name)
             if len(self.prompts) > MAX_CACHED_PROMPTS:
                 evicted, _ = self.prompts.popitem(last=False)
+                if self._store is not None:
+                    self._store.delete(evicted)
                 logger.info(
                     "Evicted LRU voice clone prompt: %s (cap=%d)",
                     evicted,
@@ -273,7 +397,7 @@ class TTSEngine:
 
     def list_prompts(self) -> list[str]:
         with self._lock:
-            return list(self.prompts.keys())
+            return [*self._pending.keys(), *self.prompts.keys()]
 
     # ------------------------------------------------------------------
     # Model switching (explicit pre-load without synthesis)
@@ -470,6 +594,8 @@ async def create_prompt(req: PromptRequest):
             req.ref_text,
             req.x_vector_only_mode,
         )
+    except ValueError as e:
+        raise HTTPException(400, detail=str(e)) from e
     except Exception as e:
         logger.exception("Prompt creation failed")
         raise HTTPException(500, detail=str(e)) from e

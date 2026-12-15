@@ -8,10 +8,12 @@ services:
     environment:
       - DEFAULT_TASK_TYPE=Base
       - MAX_CACHED_PROMPTS=16
+      - PROMPT_STORE_DIR=/data/prompts
       # - TTS_API_KEY=change-me
       # - HF_TOKEN=hf_...
     volumes:
       - hf-cache:/root/.cache/huggingface
+      - prompts:/data/prompts
     deploy:
       resources:
         reservations:
@@ -22,3 +24,4 @@ services:
 
 volumes:
   hf-cache:
+  prompts:

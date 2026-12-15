@@ -1,6 +1,8 @@
 #!/usr/bin/env python3
 import logging
+import os
 import sys
+import tempfile
 import threading
 import time
 import unittest
@@ -321,3 +323,99 @@ class ApiKey(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class PromptPersistence(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.dir = self.tmp.name
+
+    def engine(self, base_loaded=True):
+        e = app.TTSEngine(prompt_store_dir=self.dir)
+        if base_loaded:
+            e.model = MagicMock()
+            e.model.create_voice_clone_prompt.side_effect = lambda **kw: object()
+            e.current_task_type = "Base"
+        return e
+
+    def files(self):
+        return sorted(os.listdir(self.dir))
+
+    def test_prompt_survives_restart_and_is_listed(self):
+        self.engine().create_prompt("me", b"abc", "hello", True)
+        restarted = self.engine(base_loaded=False)
+        self.assertEqual(restarted.list_prompts(), ["me"])
+        fake = MagicMock()
+        with patch.dict(sys.modules, {"qwen_tts": fake}):
+            restarted.load_model("Base")
+        self.assertIn("me", restarted.prompts)
+        kwargs = fake.Qwen3TTSModel.from_pretrained.return_value.create_voice_clone_prompt.call_args.kwargs
+        self.assertEqual(kwargs["ref_text"], "hello")
+        self.assertTrue(kwargs["x_vector_only_mode"])
+        self.assertEqual(restarted.list_prompts(), ["me"])
+
+    def test_nothing_is_written_when_unset(self):
+        e = app.TTSEngine(prompt_store_dir=None)
+        e.model = MagicMock()
+        e.current_task_type = "Base"
+        e.create_prompt("me", b"abc")
+        self.assertEqual(self.files(), [])
+
+    def test_eviction_removes_the_stored_entry(self):
+        with patch.object(app, "MAX_CACHED_PROMPTS", 2):
+            e = self.engine()
+            for n in ("a", "b", "c"):
+                e.create_prompt(n, b"x")
+        self.assertEqual(self.files(), ["b.json", "c.json"])
+
+    def test_restart_never_restores_more_than_the_cap(self):
+        e = self.engine()
+        for n in ("a", "b", "c"):
+            e.create_prompt(n, b"x")
+        with patch.object(app, "MAX_CACHED_PROMPTS", 2):
+            restarted = self.engine(base_loaded=False)
+        self.assertEqual(len(restarted.list_prompts()), 2)
+        self.assertEqual(len(self.files()), 2)
+
+    def test_recreating_a_name_replaces_the_stored_entry(self):
+        e = self.engine()
+        e.create_prompt("me", b"one", "first")
+        e.create_prompt("me", b"two", "second")
+        self.assertEqual(self.files(), ["me.json"])
+        entry = app.PromptStore(self.dir).load_all()["me"]
+        self.assertEqual(entry["ref_text"], "second")
+
+    def test_corrupt_entry_is_warned_about_and_skipped(self):
+        self.engine().create_prompt("good", b"x")
+        with open(os.path.join(self.dir, "bad.json"), "w") as f:
+            f.write("{not json")
+        with self.assertLogs("qwen3-tts", level="WARNING"):
+            restarted = self.engine(base_loaded=False)
+        self.assertEqual(restarted.list_prompts(), ["good"])
+
+    def test_entry_that_fails_to_restore_is_skipped(self):
+        self.engine().create_prompt("me", b"x")
+        restarted = self.engine()
+        restarted._pending = app.PromptStore(self.dir).load_all()
+        restarted.model.create_voice_clone_prompt.side_effect = RuntimeError("boom")
+        with self.assertLogs("qwen3-tts", level="WARNING"):
+            restarted._restore_pending()
+        self.assertEqual(restarted.list_prompts(), [])
+
+    def test_unsafe_names_are_refused_and_nothing_escapes(self):
+        e = self.engine()
+        for bad in ("../evil", "/abs", "a/b", "..", ".hidden", "a\\b", ""):
+            with self.assertRaises(ValueError, msg=bad):
+                e.create_prompt(bad, b"x")
+        self.assertEqual(self.files(), [])
+
+    def test_unsafe_name_gets_a_400_from_the_endpoint(self):
+        original = app.engine
+        app.engine = self.engine()
+        app.engine.ready = True
+        try:
+            resp = TestClient(app.app).post("/prompts", json={"name": "../x", "ref_audio": "YWJj"})
+        finally:
+            app.engine = original
+        self.assertEqual(resp.status_code, 400)
