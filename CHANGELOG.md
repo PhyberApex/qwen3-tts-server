@@ -1,5 +1,17 @@
 # Changelog
 
+## [1.1.0](https://github.com/PhyberApex/qwen3-tts-server/compare/v1.0.8...v1.1.0) (2026-12-15)
+
+
+### Features
+
+* persist voice-clone prompts across restarts ([#36](https://github.com/PhyberApex/qwen3-tts-server/issues/36)) ([55bca70](https://github.com/PhyberApex/qwen3-tts-server/commit/55bca700fe0341fe26a6d1c36d1af91958ba2035))
+
+
+### Bug Fixes
+
+* **deps:** update dependency fastapi to v0.168.1 ([#33](https://github.com/PhyberApex/qwen3-tts-server/issues/33)) ([65d9091](https://github.com/PhyberApex/qwen3-tts-server/commit/65d9091b8abb21dd16549fbe156224a7168c710d))
+
 ## [1.0.8](https://github.com/PhyberApex/qwen3-tts-server/compare/v1.0.7...v1.0.8) (2026-12-12)
 
 
