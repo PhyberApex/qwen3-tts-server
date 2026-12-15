@@ -80,7 +80,8 @@ one container per mode.
 | `TTS_MODEL_CUSTOM_VOICE` | `Qwen/Qwen3-TTS-12Hz-1.7B-CustomVoice` | Hugging Face id or local path for the preset-voice model |
 | `TTS_MODEL_VOICE_DESIGN` | `Qwen/Qwen3-TTS-12Hz-1.7B-VoiceDesign` | … for the voice-design model |
 | `TTS_MODEL_BASE` | `Qwen/Qwen3-TTS-12Hz-1.7B-Base` | … for the voice-clone model |
-| `MAX_CACHED_PROMPTS` | `16` | Voice-clone prompts kept in memory; least recently used is evicted |
+| `MAX_CACHED_PROMPTS` | `16` | Voice-clone prompts kept (in memory, and on disk when `PROMPT_STORE_DIR` is set); least recently used is evicted |
+| `PROMPT_STORE_DIR` | unset | Directory where `POST /prompts` keeps what it was sent, so prompts survive a restart. Unset: memory only, nothing written. Mount a volume here. Names must match `[A-Za-z0-9][A-Za-z0-9._-]*` |
 | `HF_TOKEN` | unset | Only needed if you point a model variable at a gated or private repo |
 
 Flash Attention 2 is installed and used when the GPU supports it (Ampere and newer). On an
@@ -165,9 +166,18 @@ curl -s localhost:8000/prompts -H 'Authorization: Bearer change-me'
 # {"prompts":["me"],"count":1,"max_cached":16}
 ```
 
-Prompts live in process memory: a restart forgets them, and the cache holds
+By default prompts live in process memory: a restart forgets them, and the cache holds
 `MAX_CACHED_PROMPTS` with least-recently-used eviction. Creating a prompt loads the `Base`
 model if another one is resident.
+
+Set `PROMPT_STORE_DIR` to persist them. Each `POST /prompts` also writes its inputs
+(`ref_audio`, `ref_text`, `x_vector_only_mode`) to that directory, atomically, and the prompt is
+rebuilt from them the next time the `Base` model loads (at startup when `DEFAULT_TASK_TYPE` is
+`Base`, otherwise on the first switch to it). Restored prompts show up in `GET /prompts`.
+Eviction deletes the stored entry too, re-creating a name replaces it, and an unreadable entry
+is logged and skipped. Inputs are stored rather than the computed prompt so the files do not
+depend on torch or the model version. With this set, names are limited to letters, digits, `.`,
+`_` and `-`; anything else gets a 400.
 
 ### Management
 
