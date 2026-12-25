@@ -234,6 +234,10 @@ the image build at minutes instead of the hour-long compile the PyPI sdist needs
 moves the base image's digest and the flash-attn version; the torch tag moves by hand once a
 flash-attn release ships a wheel for a newer torch.
 
+## Author
+
+Made by [Janis Walliser (PhyberApex)](https://phyberapex.de).
+
 ## License
 
 [MIT](LICENSE). Qwen3-TTS itself is Apache-2.0, see the model cards on Hugging Face.
